@@ -1038,6 +1038,14 @@ def get_course_filters():
         return jsonify({"error": str(e)}), 500
 
 
+
+@app.route('/', methods=['GET'])
+def home():
+    return {
+        "message": "Adminexus Backend is Running Successfully!",
+        "status": "success"
+    }, 200
+
 # --------------------------------------------------
 # Error handlers
 # --------------------------------------------------
