@@ -2,6 +2,11 @@
 
 AdmiNexus is a web crawler and API server for educational institution announcements. It retrieves announcements from university websites, processes them using Gemini AI, and stores them in both MongoDB and a combined JSON file.
 
+## Live Demo
+
+[Adminexus Website](https://adminexus-frontend.onrender.com)
+
+**Backend API:** https://adminexus.onrender.com
 ## Features
 
 - Web crawling of university websites for announcements
@@ -147,11 +152,7 @@ Some backend and other project modules were also developed collaboratively by th
 4. Push to the branch: `git push origin feature-name`
 5. Submit a pull request
 
-## Live Demo
 
-[Adminexus Website](https://adminexus-frontend.onrender.com)
-
-**Backend API:** https://adminexus.onrender.com
 
 ## License
 
