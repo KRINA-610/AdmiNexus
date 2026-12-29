@@ -147,6 +147,12 @@ Some backend and other project modules were also developed collaboratively by th
 4. Push to the branch: `git push origin feature-name`
 5. Submit a pull request
 
+## Live Demo
+
+[Adminexus Website](https://adminexus-frontend.onrender.com)
+
+**Backend API:** https://adminexus.onrender.com
+
 ## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
