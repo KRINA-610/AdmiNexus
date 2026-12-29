@@ -1,184 +1,262 @@
-# crawler/llm_processor.py
+
 import json
 import re
-from bs4 import BeautifulSoup
-from tenacity import retry, stop_after_attempt, wait_exponential
 import google.generativeai as genai
+from bs4 import BeautifulSoup
 from crawler.config import CONFIG
-import os
+
 
 class LLMProcessor:
-    """Processes crawled content using LLM to extract structured data."""
-    
+
     def __init__(self):
-        self.api_key = CONFIG["gemini_api_key"]
-        if not self.api_key:
-            print("Warning: No Gemini API key found. Using mock responses.")
-            self.api_available = False
-        else:
-            try:
-                # Configure the Gemini API
-                genai.configure(api_key=self.api_key)
-                self.model = genai.GenerativeModel(CONFIG["gemini_model"])
-                # Test API with a simple request
-                self.model.generate_content("Hello")
-                self.api_available = True
-                print("Successfully connected to Gemini API")
-            except Exception as e:
-                print(f"Error initializing Gemini API: {str(e)}")
-                self.api_available = False
-    
-    def _extract_text_from_html(self, html_content):
-        """Extract readable text from HTML to send to LLM."""
-        soup = BeautifulSoup(html_content, 'html.parser')
-        
-        # Remove script and style elements
-        for script in soup(["script", "style", "nav", "footer", "header"]):
-            script.extract()
-        
-        # Get text
-        text = soup.get_text(separator='\n', strip=True)
-        
-        # Clean up text (multiple newlines, etc.)
-        lines = (line.strip() for line in text.splitlines())
-        chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
-        text = '\n'.join(chunk for chunk in chunks if chunk)
-        
-        # Trim if too long (to fit LLM context)
-        if len(text) > 15000:
-            text = text[:15000] + "...[truncated]"
-            
-        return text
-    
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
-    def extract_announcements(self, crawled_data: dict) -> dict:
-        # Extract text content from the HTML
-        text_content = self._extract_text_from_html(crawled_data["full_html"])
-        
-        # If API is not available, use mock data
-        if not self.api_available:
-            extracted_data = self._generate_mock_announcements(
-                crawled_data["source_name"], 
-                crawled_data["page_title"]
-            )
-            crawled_data["extracted_announcements"] = extracted_data
-            return crawled_data
-        
-        # Prepare the prompt for Gemini
-        prompt = f"""
-You are an AI assistant specialized in extracting educational institution information and course offerings from university websites.
+        self.api_available = False
+        self.model = None
 
-Extract ALL relevant information from the following university website:
+        api_key = CONFIG.get("gemini_api_key", "").strip()
+        model_name = CONFIG.get("gemini_model", "gemini-3.8-flash")
 
-1. First, extract college/institution details:
-   - institution_name: The full name of the university/institution
-   - state: The state where the institution is located
-   - city: The city where the institution is located
-   - affiliation: Type of institution (e.g., "Deemed University", "State University", "Private University")
-   - description: A brief description of the institution
+        if not api_key:
+            print("Gemini API key is missing.")
+            return
 
-2. Then, extract each course offered by this institution with the following information:
-   - program: The program name (e.g., "B.Tech Computer Science", "MBA Finance", etc.)
-   - admission_level: Either "UG" for undergraduate or "PG" for postgraduate
-   - admission_type: Either "Entrance-based" or "Merit-based"
-   - data_source_url: The URL of the announcement
-   - duration: Course duration (e.g., "4 years", "2 years")
-   - seats: Number of available seats (if mentioned)
-   - admission_schedule: 
-     * application_start_date: When applications open (YYYY-MM-DD format)
-     * application_end_date: When applications close (YYYY-MM-DD format)
-     * exam_date: When the entrance exam is (if applicable)
-   - eligibility_criteria: The eligibility requirements
-   - form_fee: The application form fee (as a number)
-   - payment_modes: Array of payment methods (e.g., ["Credit Card", "UPI"])
-   - form_submission_url: The URL where the form can be submitted
-
-Website: {crawled_data["source_name"]}
-Page Title: {crawled_data["page_title"]}
-
-Text content:
-{text_content}
-
-Return your response as a JSON object with two keys:
-1. "college_info" - containing the college details
-2. "course_offerings" - an array of courses offered
-
-If no relevant information is found, provide best-guess values for college_info and an empty array for course_offerings.
-Output as JSON only with no additional text.
-"""
         try:
-            # Generate content using Gemini
+            genai.configure(api_key=api_key)
+            self.model = genai.GenerativeModel(model_name)
+            self.api_available = True
+            print(f"Gemini model initialized: {model_name}")
+        except Exception as error:
+            print(f"Gemini initialization failed: {error}")
+
+    def _extract_text_from_html(self, html):
+        if not html:
+            return ""
+
+        soup = BeautifulSoup(html, "html.parser")
+
+        for element in soup([
+            "script", "style", "nav", "footer",
+            "header", "noscript", "svg"
+        ]):
+            element.decompose()
+
+        return soup.get_text(separator=" ", strip=True)[:40000]
+
+    def _extract_json(self, response_text):
+        if not response_text:
+            raise ValueError("Empty Gemini response.")
+
+        response_text = response_text.strip()
+        response_text = re.sub(
+            r"^```(?:json)?\s*", "", response_text,
+            flags=re.IGNORECASE
+        )
+        response_text = re.sub(r"\s*```$", "", response_text)
+
+        start = response_text.find("{")
+        end = response_text.rfind("}")
+
+        if start == -1 or end == -1:
+            raise ValueError("Valid JSON object not found.")
+
+        return json.loads(response_text[start:end + 1])
+
+    def _generate_content(self, prompt):
+        if not self.model:
+            raise RuntimeError("Gemini model is not initialized.")
+
+        try:
             response = self.model.generate_content(prompt)
-            
-            # Extract response text
-            response_text = response.text
-            
-            # Find the JSON part in the response (the LLM might wrap it in markdown code blocks)
-            json_match = re.search(r'```json\n(.*?)\n```', response_text, re.DOTALL)
-            if json_match:
-                extracted_data = json.loads(json_match.group(1))
-            else:
-                # Try to extract as plain JSON
-                extracted_data = json.loads(response_text)
-            
-            # Convert the new format to be compatible with the rest of the system
-            # Map the course offerings to the "extracted_announcements" field
-            if "course_offerings" in extracted_data:
-                courses = extracted_data["course_offerings"]
-                # For each course, make sure it has required fields from college_info
-                if "college_info" in extracted_data:
-                    college_info = extracted_data["college_info"]
-                    for course in courses:
-                        course["institution_name"] = college_info.get("institution_name", crawled_data["source_name"])
-                        course["state"] = college_info.get("state", "")
-                        
-                crawled_data["extracted_announcements"] = courses
-                crawled_data["college_info"] = extracted_data.get("college_info", {})
-            else:
-                # Fall back to old format if the new one isn't available
-                crawled_data["extracted_announcements"] = extracted_data
-            
-            return crawled_data
-            
-        except Exception as e:
-            print(f"LLM processing error: {str(e)}")
-            # Use mock data as fallback
-            extracted_data = self._generate_mock_announcements(
-                crawled_data["source_name"], 
-                crawled_data["page_title"]
+
+            if not response or not response.text:
+                raise ValueError("Gemini returned an empty response.")
+
+            return response.text
+
+        except Exception as error:
+            if (
+                "ResourceExhausted" in str(error)
+                or "429" in str(error)
+                or "quota" in str(error).lower()
+            ):
+                print("Gemini API quota exceeded.")
+
+            print(f"Gemini API Error: {repr(error)}")
+            raise
+
+    def extract_announcements(self, crawled_data):
+        source_name = crawled_data.get("source_name", "Unknown")
+        source_url = crawled_data.get("source_url", "")
+        html = crawled_data.get("full_html", "")
+
+        if not html:
+            return {
+                "source_name": source_name,
+                "source_url": source_url,
+                "college_info": {},
+                "extracted_announcements": [],
+                "status": "failed",
+                "error": "No HTML content available."
+            }
+
+        if not self.api_available or not self.model:
+            return {
+                "source_name": source_name,
+                "source_url": source_url,
+                "college_info": {},
+                "extracted_announcements": [],
+                "status": "failed",
+                "error": "Gemini API is not available."
+            }
+
+        website_text = self._extract_text_from_html(html)
+
+        if not website_text:
+            return {
+                "source_name": source_name,
+                "source_url": source_url,
+                "college_info": {},
+                "extracted_announcements": [],
+                "status": "failed",
+                "error": "Could not extract website text."
+            }
+
+        prompt = f"""
+You are an official college website data extraction assistant.
+
+Extract information ONLY when it is explicitly supported by
+the supplied official website content.
+
+Never guess, estimate, assume, or invent any value.
+Do not use general knowledge to fill missing information.
+If a value is unavailable, return an empty string.
+For yes/no fields, return true, false, or null only when
+the website clearly confirms the information.
+
+Return ONLY valid JSON in this structure:
+
+{{
+  "college_info": {{
+    "name": "",
+    "location": "",
+    "state": "",
+    "city": "",
+    "affiliation": "",
+    "description": "",
+    "website": "",
+    "established": "",
+    "accreditation": "",
+    "ranking": "",
+    "nirf_ranking": "",
+    "awards": "",
+    "annual_fees": "",
+    "scholarship_available": null,
+    "scholarship_details": "",
+    "avg_placement_package": "",
+    "campus_size": "",
+    "hostel_available": null,
+    "hostel_details": "",
+    "library": null,
+    "library_details": "",
+    "sports_facility": null,
+    "sports_details": "",
+    "computer_labs": null,
+    "computer_labs_details": "",
+    "wifi_campus": null,
+    "wifi_details": "",
+    "student_faculty_ratio": "",
+    "acceptance_rate": "",
+    "admission_process": "",
+    "entrance_exams": ""
+  }},
+  "course_offerings": [
+    {{
+      "course_name": "",
+      "category": "",
+      "sub_category": "",
+      "duration": "",
+      "seats": null,
+      "fee": null,
+      "eligibility": "",
+      "admission_type": "",
+      "application_start_date": "",
+      "application_end_date": "",
+      "announcement_date": "",
+      "payment_modes": [],
+      "link": ""
+    }}
+  ]
+}}
+
+Important rules:
+1. Preserve original units and currency for fees and campus size.
+2. Placement package must be clearly identified as average,
+   not highest package.
+3. Do not confuse institution ranking with course ranking.
+4. Include the ranking organization and year if available.
+5. Do not treat an unmentioned facility as unavailable.
+6. Do not treat scholarship details as proof that all students
+   receive scholarships.
+7. Use only information about this institution.
+8. Extract courses only when they are explicitly listed.
+9. Do not create fictional course records.
+10. Use the supplied source URL as website when appropriate.
+11. For unavailable information, use empty strings or null.
+
+SOURCE NAME: {source_name}
+SOURCE URL: {source_url}
+
+OFFICIAL WEBSITE CONTENT:
+{website_text}
+"""
+
+        try:
+            response_text = self._generate_content(prompt)
+            extracted_data = self._extract_json(response_text)
+
+            college_info = extracted_data.get("college_info", {})
+            courses = extracted_data.get("course_offerings", [])
+
+            if not isinstance(college_info, dict):
+                college_info = {}
+
+            if not isinstance(courses, list):
+                courses = []
+
+            valid_courses = []
+
+            for course in courses:
+                if not isinstance(course, dict):
+                    continue
+
+                if str(course.get("course_name", "")).strip():
+                    valid_courses.append(course)
+
+            college_info["name"] = (
+                college_info.get("name") or source_name
             )
-            crawled_data["extracted_announcements"] = extracted_data
-            crawled_data["error"] = str(e)
-            return crawled_data
-    
-    def _generate_mock_announcements(self, source_name: str, page_title: str) -> list:
-        """Generate mock announcements for testing."""
-        # Create a mock response that matches our new format
-        college_info = {
-            "institution_name": source_name,
-            "state": "Test State",
-            "city": "Test City",
-            "affiliation": "Deemed University",
-            "description": page_title or f"Description for {source_name}"
-        }
-        
-        courses = [{
-            "program": "B.Tech Computer Science",
-            "admission_level": "UG",
-            "admission_type": "Entrance-based",
-            "data_source_url": "http://test.edu/",
-            "duration": "4 years",
-            "seats": 120,
-            "admission_schedule": {
-                "application_start_date": "2025-03-01",
-                "application_end_date": "2025-05-15",
-                "exam_date": "2025-06-10"
-            },
-            "eligibility_criteria": "Minimum 60% in 12th grade",
-            "form_fee": 1500,
-            "payment_modes": ["Credit Card", "UPI"],
-            "form_submission_url": "http://test.edu/form"
-        }]
-        
-        # For compatibility with the old system, we need to return the courses array
-        return courses
+            college_info["website"] = (
+                college_info.get("website") or source_url
+            )
+
+            return {
+                "source_name": source_name,
+                "source_url": source_url,
+                "page_title": crawled_data.get("page_title", ""),
+                "crawled_at": crawled_data.get("crawled_at", ""),
+                "college_info": college_info,
+                "extracted_announcements": valid_courses,
+                "status": "success",
+                "error": None
+            }
+
+        except Exception as error:
+            print(f"Data extraction failed for {source_name}: {error}")
+
+            return {
+                "source_name": source_name,
+                "source_url": source_url,
+                "college_info": {},
+                "extracted_announcements": [],
+                "status": "failed",
+                "error": str(error)
+            }

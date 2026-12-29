@@ -61,7 +61,4 @@ class MongoDBHandler:
     def close_connection(self):
         """Close the MongoDB connection."""
         self.client.close()
-<<<<<<< HEAD
-=======
 
->>>>>>> f6ee31baead7a5554b02dfa2b2203234350bf808
